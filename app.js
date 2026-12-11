@@ -36,10 +36,21 @@
     try {
       tg.ready();
       tg.expand();
+      if (typeof tg.disableVerticalSwipes === 'function') {
+        tg.disableVerticalSwipes();
+      }
       if (tg.colorScheme === 'light') document.body.classList.add('tg-light');
       tg.onEvent('themeChanged', () => {
         document.body.classList.toggle('tg-light', tg.colorScheme === 'light');
       });
+      tg.onEvent('viewportChanged', () => {
+        if (tg.viewportStableHeight) {
+          document.documentElement.style.setProperty('--tg-viewport-stable-height', tg.viewportStableHeight + 'px');
+        }
+      });
+      if (tg.viewportStableHeight) {
+        document.documentElement.style.setProperty('--tg-viewport-stable-height', tg.viewportStableHeight + 'px');
+      }
     } catch (_) {}
   }
 
@@ -251,6 +262,15 @@
     btnMistakesTop.classList.toggle('hidden', cnt === 0);
   }
 
+  function scrollTop(smooth = false) {
+    try {
+      appEl.scrollTo({ top: 0, behavior: smooth ? 'smooth' : 'instant' });
+    } catch (_) {
+      appEl.scrollTop = 0;
+    }
+    window.scrollTo(0, 0);
+  }
+
   function switchRootTab(tab) {
     navStack.length = 0;
     if (tab === 'home') navStack.push({ type: 'home' });
@@ -258,20 +278,20 @@
     else if (tab === 'examMenu') navStack.push({ type: 'examMenu', tab: 'rrs' });
     else if (tab === 'stats') navStack.push({ type: 'stats', confirmReset: false });
     renderCurrentView();
-    window.scrollTo({ top: 0, behavior: 'instant' });
+    scrollTop(false);
   }
 
   function pushView(viewObj) {
     navStack.push(viewObj);
     renderCurrentView();
-    window.scrollTo({ top: 0, behavior: 'instant' });
+    scrollTop(false);
   }
 
   function popView() {
     if (navStack.length > 1) {
       navStack.pop();
       renderCurrentView();
-      window.scrollTo({ top: 0, behavior: 'instant' });
+      scrollTop(false);
     } else {
       switchRootTab('home');
     }
@@ -1546,7 +1566,7 @@
           state.currentShuffledOpts = null;
           state.currentShuffledOptsFor = -1;
           renderQuiz(state);
-          window.scrollTo({ top: 0, behavior: 'smooth' });
+          scrollTop(true);
         });
 
         nextSlot.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -1662,7 +1682,7 @@
           state.currentShuffledOpts = null;
           state.currentShuffledOptsFor = -1;
           renderQuiz(state);
-          window.scrollTo({ top: 0, behavior: 'smooth' });
+          scrollTop(true);
         });
         nextSlot.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       });
