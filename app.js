@@ -75,8 +75,10 @@
     return a;
   }
 
-  // ==================== STORAGE & STREAK TRACKING ====================
+  // ==================== STORAGE (localStorage + Telegram CloudStorage per-user bitset sync) ====================
   const STORAGE_KEY = 'skrrss_exam_progress_v2';
+  const CLOUD_KEY = 'skrrss_cloud_v3';
+
   function emptyProgress() {
     return {
       solved: {},
@@ -87,9 +89,45 @@
   }
   let progress = emptyProgress();
 
-  function loadProgress() {
+  // Pack boolean map { q_1: true, ... } into compact base64 bitset (~175 bytes for all 1032+ questions!)
+  function packIdMap(mapObj) {
+    const maxN = QUESTIONS.length + 16;
+    const bytes = new Uint8Array(Math.ceil(maxN / 8));
+    for (const k of Object.keys(mapObj || {})) {
+      if (!mapObj[k]) continue;
+      const n = parseInt(k.replace('q_', ''), 10);
+      if (n > 0 && n < maxN) bytes[n >> 3] |= (1 << (n & 7));
+    }
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+  }
+
+  function unpackIdMap(b64) {
+    const out = {};
+    if (!b64 || typeof b64 !== 'string') return out;
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const bin = atob(b64);
+      for (let i = 0; i < bin.length; i++) {
+        const b = bin.charCodeAt(i);
+        if (!b) continue;
+        for (let bit = 0; bit < 8; bit++) {
+          if (b & (1 << bit)) out[`q_${(i << 3) + bit}`] = true;
+        }
+      }
+    } catch (_) {}
+    return out;
+  }
+
+  function getUserStorageKey() {
+    const uid = tg && tg.initDataUnsafe && tg.initDataUnsafe.user && tg.initDataUnsafe.user.id;
+    return uid ? `${STORAGE_KEY}_u${uid}` : STORAGE_KEY;
+  }
+
+  function loadProgress() {
+    const lsKey = getUserStorageKey();
+    try {
+      const raw = localStorage.getItem(lsKey) || localStorage.getItem(STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') {
@@ -104,15 +142,25 @@
     } catch (_) {}
     if (canUseCloudStorage) {
       try {
-        tg.CloudStorage.getItem(STORAGE_KEY, (err, val) => {
+        tg.CloudStorage.getItem(CLOUD_KEY, (err, val) => {
           if (!err && val) {
             try {
-              const cloud = JSON.parse(val);
-              if (cloud && cloud.solved) {
-                Object.assign(progress.solved, cloud.solved);
-                Object.assign(progress.mistakes, cloud.mistakes || {});
+              const c = JSON.parse(val);
+              if (c && typeof c === 'object') {
+                const cSolved = unpackIdMap(c.s);
+                const cMistakes = unpackIdMap(c.m);
+                Object.assign(progress.solved, cSolved);
+                Object.assign(progress.mistakes, cMistakes);
+                for (const k of Object.keys(progress.solved)) delete progress.mistakes[k];
+                if (c.st && (c.st.totalAnswered || 0) > (progress.stats.totalAnswered || 0)) {
+                  progress.stats = Object.assign(emptyProgress().stats, c.st);
+                }
+                if (typeof c.bw === 'boolean') progress.bwScheme = c.bw;
                 saveProgress(false);
                 updateTopMistakesBadge();
+                if (navStack.length && ROOT_TABS.has(navStack[navStack.length - 1].type)) {
+                  renderCurrentView();
+                }
               }
             } catch (_) {}
           }
@@ -122,11 +170,19 @@
   }
 
   function saveProgress(syncCloud = true) {
+    const lsKey = getUserStorageKey();
     try {
-      const serialized = JSON.stringify(progress);
-      localStorage.setItem(STORAGE_KEY, serialized);
-      if (syncCloud && canUseCloudStorage && serialized.length < 4000) {
-        tg.CloudStorage.setItem(STORAGE_KEY, serialized);
+      localStorage.setItem(lsKey, JSON.stringify(progress));
+      if (syncCloud && canUseCloudStorage) {
+        const compact = JSON.stringify({
+          s: packIdMap(progress.solved),
+          m: packIdMap(progress.mistakes),
+          st: progress.stats,
+          bw: progress.bwScheme
+        });
+        if (compact.length < 4000) {
+          tg.CloudStorage.setItem(CLOUD_KEY, compact);
+        }
       }
     } catch (_) {}
   }
