@@ -4,13 +4,22 @@
   const DIAGRAMS = window.DIAGRAMS || {};
   const META = window.STATIONS_META || { sections: [], subsections: [], examTickets: { rrs: [], ss: [] } };
   const QUESTIONS = window.QUESTIONS || [];
+  const STUDY = window.STUDY_DATA || {};
 
   const LETTERS = ['А', 'Б', 'В', 'Г', 'Д', 'Е', 'Ж', 'З'];
   const CAT_INFO = {
-    scheme: { label: 'Схема без названия', ico: '🖼', cls: 'cat-scheme' },
-    tract:  { label: 'Тракт сигнала',      ico: '➡️', cls: 'cat-tract' },
-    block:  { label: 'Элемент схемы',      ico: '🧩', cls: 'cat-block' },
-    tth:    { label: 'ТТХ и состав',       ico: '📊', cls: 'cat-tth' }
+    scheme: { label: 'Схема без названия', short: 'Угадай схему', ico: '🖼', cls: 'cat-scheme', ttCls: 'tt-scheme', desc: '46 схем из «экз гот» без названий · 6 вариантов' },
+    tract:  { label: 'Тракт сигнала',      short: 'Угадай тракт', ico: '➡️', cls: 'cat-tract',  ttCls: 'tt-tract',  desc: 'Полные тракты ПРД/ПРМ, режимы и шлейфы' },
+    block:  { label: 'Элемент схемы',      short: 'Угадай блоки', ico: '🧩', cls: 'cat-block',  ttCls: 'tt-block',  desc: 'За что отвечает каждый блок на схеме' },
+    tth:    { label: 'ТТХ и состав',       short: 'Угадай ТТХ',   ico: '📊', cls: 'cat-tth',    ttCls: 'tt-tth',    desc: 'Частоты, мощности, скорости, состав, антенны' }
+  };
+
+  const PATH_BADGE = {
+    tx:   { label: 'ПРД', cls: 'pp-tx' },
+    rx:   { label: 'ПРМ', cls: 'pp-rx' },
+    both: { label: 'Общий', cls: 'pp-both' },
+    ctrl: { label: 'Упр./контр.', cls: 'pp-ctrl' },
+    pwr:  { label: 'Питание', cls: 'pp-pwr' }
   };
 
   // ==================== TELEGRAM WEBAPP INTEGRATION ====================
@@ -66,9 +75,17 @@
     return a;
   }
 
-  // ==================== STORAGE ====================
+  // ==================== STORAGE & STREAK TRACKING ====================
   const STORAGE_KEY = 'skrrss_exam_progress_v2';
-  let progress = { solved: {}, mistakes: {}, stats: { totalAnswered: 0, totalCorrect: 0 }, bwScheme: false };
+  function emptyProgress() {
+    return {
+      solved: {},
+      mistakes: {},
+      stats: { totalAnswered: 0, totalCorrect: 0, streak: 0, bestStreak: 0, ticketsDone: 0 },
+      bwScheme: false
+    };
+  }
+  let progress = emptyProgress();
 
   function loadProgress() {
     try {
@@ -79,7 +96,7 @@
           progress = {
             solved: parsed.solved || {},
             mistakes: parsed.mistakes || {},
-            stats: parsed.stats || { totalAnswered: 0, totalCorrect: 0 },
+            stats: Object.assign(emptyProgress().stats, parsed.stats || {}),
             bwScheme: !!parsed.bwScheme
           };
         }
@@ -118,24 +135,47 @@
     progress.stats.totalAnswered = (progress.stats.totalAnswered || 0) + 1;
     if (isCorrect) {
       progress.stats.totalCorrect = (progress.stats.totalCorrect || 0) + 1;
-      progress.solved[qId] = true;
-      delete progress.mistakes[qId];
+      progress.stats.streak = (progress.stats.streak || 0) + 1;
+      if (progress.stats.streak > (progress.stats.bestStreak || 0)) {
+        progress.stats.bestStreak = progress.stats.streak;
+      }
+      if (qId) {
+        progress.solved[qId] = true;
+        delete progress.mistakes[qId];
+      }
     } else {
-      progress.mistakes[qId] = true;
+      progress.stats.streak = 0;
+      if (qId) progress.mistakes[qId] = true;
     }
     saveProgress();
     updateTopMistakesBadge();
   }
 
   // ==================== DOM & NAVIGATION ====================
+  const appEl = document.getElementById('app');
   const screenEl = document.getElementById('screen');
+  const bottomNav = document.getElementById('bottomNav');
   const btnBack = document.getElementById('btnBack');
   const topbarTitle = document.getElementById('topbarTitle');
   const topbarSub = document.getElementById('topbarSub');
   const btnMistakesTop = document.getElementById('btnMistakesTop');
   const mistakesTopCount = document.getElementById('mistakesTopCount');
 
+  const ROOT_TABS = new Set(['home', 'study', 'examMenu', 'stats']);
   const navStack = [];
+
+  function syncBottomNav(viewType) {
+    const hideNav = viewType === 'quiz';
+    bottomNav.classList.toggle('hidden', hideNav);
+    appEl.classList.toggle('no-bnav', hideNav);
+    let activeTab = 'home';
+    if (viewType === 'study' || viewType === 'studyDetail') activeTab = 'study';
+    else if (viewType === 'examMenu') activeTab = 'examMenu';
+    else if (viewType === 'stats') activeTab = 'stats';
+    bottomNav.querySelectorAll('.bnav-btn').forEach(b => {
+      b.classList.toggle('active', b.dataset.tab === activeTab);
+    });
+  }
 
   function setHeader(title, sub, showBack) {
     topbarTitle.textContent = title;
@@ -155,6 +195,16 @@
     btnMistakesTop.classList.toggle('hidden', cnt === 0);
   }
 
+  function switchRootTab(tab) {
+    navStack.length = 0;
+    if (tab === 'home') navStack.push({ type: 'home' });
+    else if (tab === 'study') navStack.push({ type: 'study', sec: 'rrs', query: '' });
+    else if (tab === 'examMenu') navStack.push({ type: 'examMenu', tab: 'rrs' });
+    else if (tab === 'stats') navStack.push({ type: 'stats', confirmReset: false });
+    renderCurrentView();
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }
+
   function pushView(viewObj) {
     navStack.push(viewObj);
     renderCurrentView();
@@ -166,8 +216,17 @@
       navStack.pop();
       renderCurrentView();
       window.scrollTo({ top: 0, behavior: 'instant' });
+    } else {
+      switchRootTab('home');
     }
   }
+
+  bottomNav.querySelectorAll('.bnav-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      haptic('tap');
+      switchRootTab(btn.dataset.tab);
+    });
+  });
 
   btnBack.addEventListener('click', () => { haptic('tap'); popView(); });
   if (tg && tg.BackButton && typeof tg.isVersionAtLeast === 'function' && tg.isVersionAtLeast('6.1')) {
@@ -301,22 +360,21 @@
     setHeader('СКРРСС 2026', 'Тренажёр к экзамену · Блоки 1 и 2', false);
     const overall = getMastery(() => true);
     const mCount = Object.keys(progress.mistakes).length;
-    const totalSchemes = Object.keys(DIAGRAMS).length;
     const totalTickets = (META.examTickets.rrs || []).length + (META.examTickets.ss || []).length;
     const acc = progress.stats.totalAnswered
       ? Math.round((progress.stats.totalCorrect / progress.stats.totalAnswered) * 100)
       : 0;
 
     let html = `
-      <div class="card stats-card">
+      <div class="card card-press stats-card" id="cardGoStats">
         <div class="stats-top">
           <div>
-            <div class="stats-label">Готовность к экзамену</div>
+            <div class="stats-label">Готовность к экзамену · Статистика ›</div>
             <div class="stats-big">${overall.pct}%</div>
           </div>
           <div class="stats-meta">
             Выучено: <b>${overall.solved} / ${overall.total}</b><br/>
-            Точность ответов: <b>${acc}%</b>
+            Точность: <b>${acc}%</b> · Серия: <b>${progress.stats.streak || 0}</b>
           </div>
         </div>
         <div class="progress-track">
@@ -329,16 +387,7 @@
           <div class="hero-icon">🎯</div>
           <div class="hero-body">
             <div class="hero-title">Симулятор билета экзамена</div>
-            <div class="hero-desc">1. Найди схему из презентации без названия → 2. Тракт → 3. Блоки → 4. ТТХ (${totalTickets} билетов)</div>
-          </div>
-          <div class="hero-arrow">›</div>
-        </div>
-
-        <div class="hero-card hero-scheme" id="btnSchemeTrainer">
-          <div class="hero-icon">🖼</div>
-          <div class="hero-body">
-            <div class="hero-title">Угадай станцию по схеме</div>
-            <div class="hero-desc">${totalSchemes} реальных схем из «экз гот» без названий · 6 перемешанных вариантов</div>
+            <div class="hero-desc">1. Найди схему без названия → 2. Тракт → 3. Блоки → 4. ТТХ (${totalTickets} билетов)</div>
           </div>
           <div class="hero-arrow">›</div>
         </div>
@@ -348,13 +397,34 @@
           <div class="hero-icon">🔥</div>
           <div class="hero-body">
             <div class="hero-title">Работа над ошибками (${mCount})</div>
-            <div class="hero-desc">Повтори слабые вопросы — после верного ответа они исчезнут из списка</div>
+            <div class="hero-desc">Добей слабые вопросы — после верного ответа они исчезнут</div>
           </div>
           <div class="hero-arrow">›</div>
         </div>` : ''}
       </div>
 
-      <div class="sec-heading">Разделы экзамена (теория)</div>
+      <div class="sec-heading">Отдельные тренажёры по навыкам</div>
+      <div class="trainer-grid">
+        ${['scheme', 'tract', 'block', 'tth'].map(catKey => {
+          const info = CAT_INFO[catKey];
+          const m = getMastery(q => q.cat === catKey);
+          return `
+            <button type="button" class="trainer-tile" data-open-cat="${catKey}">
+              <div class="trainer-tile-top">
+                <div class="trainer-tile-ico ${info.ttCls}">${info.ico}</div>
+                <div class="trainer-tile-pct">${m.pct}%</div>
+              </div>
+              <div class="trainer-tile-title">${info.short}</div>
+              <div class="trainer-tile-sub">${m.solved} / ${m.total} вопр.</div>
+              <div class="progress-track" style="height:5px">
+                <div class="progress-fill" style="width:${m.pct}%"></div>
+              </div>
+            </button>
+          `;
+        }).join('')}
+      </div>
+
+      <div class="sec-heading">Разделы экзамена по станциям</div>
     `;
 
     for (const sec of META.sections) {
@@ -386,22 +456,29 @@
           <div style="font-size:13.5px;font-weight:700">Ч/Б фильтр для схем</div>
           <div style="font-size:12px;color:var(--hint)">Показывает схемы при опознании в чёрно-белом виде</div>
         </div>
-        <button id="btnToggleBw" class="chip-btn ${progress.bwScheme ? 'active' : ''}">${progress.bwScheme ? 'ВКЛ' : 'ВЫКЛ'}</button>
+        <button type="button" id="btnToggleBw" class="chip-btn ${progress.bwScheme ? 'active' : ''}">${progress.bwScheme ? 'ВКЛ' : 'ВЫКЛ'}</button>
       </div>
     `;
 
     screenEl.innerHTML = html;
 
+    document.getElementById('cardGoStats').addEventListener('click', () => {
+      haptic('tap');
+      switchRootTab('stats');
+    });
     document.getElementById('btnExamMenu').addEventListener('click', () => {
       haptic('tap');
-      pushView({ type: 'examMenu' });
-    });
-    document.getElementById('btnSchemeTrainer').addEventListener('click', () => {
-      haptic('tap');
-      pushView({ type: 'schemeMenu' });
+      switchRootTab('examMenu');
     });
     const bm = document.getElementById('btnMistakesHome');
     if (bm) bm.addEventListener('click', () => { haptic('tap'); startMistakesQuiz(); });
+
+    screenEl.querySelectorAll('[data-open-cat]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        haptic('tap');
+        pushView({ type: 'catTrainer', cat: btn.dataset.openCat, limit: btn.dataset.openCat === 'scheme' ? 0 : 20, onlyUnlearned: false });
+      });
+    });
 
     screenEl.querySelectorAll('[data-open-sec]').forEach(el => {
       el.addEventListener('click', () => {
@@ -418,67 +495,496 @@
     });
   }
 
-  // ==================== VIEW 2: SCHEME TRAINER MENU ====================
-  function renderSchemeMenu() {
-    setHeader('Угадай станцию по схеме', 'Схемы из «экз гот» без названий', true);
-    const allCount = QUESTIONS.filter(q => q.cat === 'scheme').length;
-    const rrsCount = QUESTIONS.filter(q => q.cat === 'scheme' && q.section === 'rrs').length;
-    const ssCount  = QUESTIONS.filter(q => q.cat === 'scheme' && q.section === 'ss').length;
+  // ==================== VIEW 2: DEDICATED CATEGORY TRAINER (Схема / Тракт / Блоки / ТТХ) ====================
+  function renderCatTrainer(view) {
+    const info = CAT_INFO[view.cat];
+    const allM = getMastery(q => q.cat === view.cat);
+    const rrsM = getMastery(q => q.cat === view.cat && q.section === 'rrs');
+    const ssM  = getMastery(q => q.cat === view.cat && q.section === 'ss');
+
+    setHeader(`${info.ico} ${info.short}`, `${info.label} · Выучено ${allM.pct}%`, true);
 
     screenEl.innerHTML = `
       <div class="card">
-        <div style="font-size:14px;font-weight:700;margin-bottom:6px">Тренировка по экзаменационным схемам</div>
-        <div style="font-size:13px;color:var(--hint)">
-          Все схемы взяты из презентации «экз гот» со стёртыми названиями станций.
-          Нажмите на любую схему для полноэкранного зума, чтобы рассмотреть каждый блок и подпись.
+        <div class="stats-top" style="margin-bottom:8px">
+          <div>
+            <div style="font-size:12px;color:var(--hint);font-weight:700">ПРОГРЕСС КАТЕГОРИИ</div>
+            <div style="font-size:22px;font-weight:800">${allM.pct}% <span style="font-size:13px;font-weight:500;color:var(--hint)">(${allM.solved} / ${allM.total})</span></div>
+          </div>
+          <span class="cat-tag ${info.cls}">${info.ico} ${info.short}</span>
+        </div>
+        <div class="progress-track" style="margin-bottom:8px">
+          <div class="progress-fill" style="width:${allM.pct}%"></div>
+        </div>
+        <div style="font-size:12.5px;color:var(--hint)">${info.desc}. Все варианты ответов (5–6 шт.) всегда перемешиваются случайно.</div>
+      </div>
+
+      <div class="card" style="padding:12px 14px">
+        <div style="font-size:12px;color:var(--hint);font-weight:700;margin-bottom:8px">КОЛИЧЕСТВО ВОПРОСОВ И ФИЛЬТР</div>
+        <div class="chip-row" style="margin-bottom:8px">
+          ${[10, 20, 30, 0].map(lim => `
+            <button type="button" class="chip-btn ${view.limit === lim ? 'active' : ''}" data-cat-lim="${lim}">${lim === 0 ? 'Все вопросы' : lim + ' вопр.'}</button>
+          `).join('')}
+        </div>
+        <div class="chip-row">
+          <button type="button" class="chip-btn ${view.onlyUnlearned ? 'active' : ''}" id="btnCatUnlearned">
+            ${view.onlyUnlearned ? '✓ Только невыученные' : '○ Только невыученные'}
+          </button>
         </div>
       </div>
 
+      <div class="sec-heading">Выберите блок для тренировки</div>
       <div class="mode-list">
-        <button class="mode-btn" id="schAll">
+        <button type="button" class="mode-btn" data-cat-sec="all">
           <div class="mode-ico">🌐</div>
           <div class="mode-info">
-            <div class="mode-name">Все схемы экзамена (РРС + Спутник)</div>
-            <div class="mode-sub">Все ${allCount} схем в случайном порядке · по 6 вариантов</div>
+            <div class="mode-name">Все станции (Блок 1 + Блок 2)</div>
+            <div class="mode-sub">Выучено ${allM.solved} из ${allM.total} (${allM.pct}%)</div>
           </div>
-          <div class="mode-cnt">${allCount}</div>
+          <div class="mode-cnt">${allM.total}</div>
         </button>
 
-        <button class="mode-btn" id="schRrs">
+        <button type="button" class="mode-btn" data-cat-sec="rrs">
           <div class="mode-ico">📡</div>
           <div class="mode-info">
-            <div class="mode-name">Радиорелейная связь (Блок 1)</div>
-            <div class="mode-sub">Р-419, Р-430ПС (I–III + БПП2/3), Р-416ГМ2 (+ БПП6(8), ШАВ), ЛР-Д, МД-310Е, БМД-34, БСП, МИК-РЛ, Р-169РРС</div>
+            <div class="mode-name">Только Радиорелейная связь (Блок 1)</div>
+            <div class="mode-sub">Выучено ${rrsM.solved} из ${rrsM.total} (${rrsM.pct}%)</div>
           </div>
-          <div class="mode-cnt">${rrsCount}</div>
+          <div class="mode-cnt">${rrsM.total}</div>
         </button>
 
-        <button class="mode-btn" id="schSs">
+        <button type="button" class="mode-btn" data-cat-sec="ss">
           <div class="mode-ico">🛰</div>
           <div class="mode-info">
-            <div class="mode-name">Спутниковая связь (Блок 2)</div>
-            <div class="mode-sub">Радуга-М, Сургут/Старт, Центавр, Орбита-К, АСР-А, ТН-12К, Р-448, UHP/ИСТАР, Р-441, Р-439, Л800МД1, Серпантин, Iridium/StarLink</div>
+            <div class="mode-name">Только Спутниковая связь (Блок 2)</div>
+            <div class="mode-sub">Выучено ${ssM.solved} из ${ssM.total} (${ssM.pct}%)</div>
           </div>
-          <div class="mode-cnt">${ssCount}</div>
+          <div class="mode-cnt">${ssM.total}</div>
         </button>
       </div>
     `;
 
-    document.getElementById('schAll').addEventListener('click', () => {
-      haptic('tap');
-      startQuiz({ title: 'Все схемы без названий', pool: QUESTIONS.filter(q => q.cat === 'scheme') });
+    screenEl.querySelectorAll('[data-cat-lim]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        haptic('tap');
+        view.limit = Number(btn.dataset.catLim);
+        renderCatTrainer(view);
+      });
     });
-    document.getElementById('schRrs').addEventListener('click', () => {
+
+    document.getElementById('btnCatUnlearned').addEventListener('click', () => {
       haptic('tap');
-      startQuiz({ title: 'Схемы: Радиорелейка', pool: QUESTIONS.filter(q => q.cat === 'scheme' && q.section === 'rrs') });
+      view.onlyUnlearned = !view.onlyUnlearned;
+      renderCatTrainer(view);
     });
-    document.getElementById('schSs').addEventListener('click', () => {
-      haptic('tap');
-      startQuiz({ title: 'Схемы: Спутниковая связь', pool: QUESTIONS.filter(q => q.cat === 'scheme' && q.section === 'ss') });
+
+    screenEl.querySelectorAll('[data-cat-sec]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        haptic('tap');
+        const sec = btn.dataset.catSec;
+        let pool = QUESTIONS.filter(q => q.cat === view.cat && (sec === 'all' || q.section === sec));
+        if (view.onlyUnlearned) {
+          const un = pool.filter(q => !progress.solved[q.id]);
+          if (un.length > 0) pool = un;
+        }
+        const secLabel = sec === 'all' ? 'Все' : (sec === 'rrs' ? 'РРС' : 'Спутник');
+        startQuiz({ title: `${info.short} · ${secLabel}`, pool, limit: view.limit || 0 });
+      });
     });
   }
 
-  // ==================== VIEW 3: SECTION (RRS or SS) ====================
+  // ==================== VIEW 3: STUDY HUB (ОБУЧЕНИЕ) ====================
+  function renderStudyHub(view) {
+    const sec = view.sec || 'rrs';
+    const query = (view.query || '').trim().toLowerCase();
+    setHeader('Обучение и конспекты', 'Схемы, тракты, блоки и ТТХ по станциям', false);
+
+    let subs = META.subsections.filter(s => query ? true : s.section === sec);
+    if (query) {
+      subs = subs.filter(s => {
+        const st = STUDY[s.id];
+        if (s.title.toLowerCase().includes(query) || s.subtitle.toLowerCase().includes(query)) return true;
+        if (st && st.blockGroups.some(g => g.elements.some(e => e.title.toLowerCase().includes(query)))) return true;
+        return false;
+      });
+    }
+
+    let html = `
+      <input type="search" id="studySearch" class="search-input" placeholder="🔍 Поиск станции или блока (например: МД-310Е, УАП, К211)..." value="${escHtml(view.query || '')}" />
+
+      ${!query ? `
+      <div class="chip-row">
+        <button type="button" class="chip-btn ${sec === 'rrs' ? 'active' : ''}" id="stTabRrs" style="flex:1;justify-content:center">📡 Блок 1: РРС (10)</button>
+        <button type="button" class="chip-btn ${sec === 'ss' ? 'active' : ''}"  id="stTabSs"  style="flex:1;justify-content:center">🛰 Блок 2: Спутник (13)</button>
+      </div>` : `<div class="sec-heading">Результаты поиска (${subs.length})</div>`}
+    `;
+
+    if (subs.length === 0) {
+      html += `<div class="card" style="text-align:center;color:var(--hint)">Ничего не найдено по запросу «${escHtml(view.query)}»</div>`;
+    } else {
+      for (const sub of subs) {
+        const st = STUDY[sub.id] || { diagKeys: [], tracts: [], tthGroups: [], blockGroups: [] };
+        const blockCount = st.blockGroups.reduce((a, g) => a + g.elements.length, 0);
+        html += `
+          <div class="card card-press sub-card" data-study-sub="${sub.id}">
+            <div class="sub-top">
+              <div style="flex:1;min-width:0">
+                <div class="sub-name">${escHtml(sub.title)}</div>
+                <div class="sub-desc">${escHtml(sub.subtitle)}</div>
+              </div>
+              <span class="sub-pct">Учить ›</span>
+            </div>
+            <div class="section-foot">
+              <span>🖼 ${st.diagKeys.length} сх. · ➡️ ${st.tracts.length} тр. · 🧩 ${blockCount} бл.</span>
+              <span>📊 ТТХ</span>
+            </div>
+          </div>
+        `;
+      }
+    }
+
+    screenEl.innerHTML = html;
+
+    const searchInput = document.getElementById('studySearch');
+    searchInput.addEventListener('input', (e) => {
+      view.query = e.target.value;
+      renderStudyHub(view);
+      const inp = document.getElementById('studySearch');
+      if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+    });
+
+    const tRrs = document.getElementById('stTabRrs');
+    const tSs = document.getElementById('stTabSs');
+    if (tRrs) tRrs.addEventListener('click', () => { haptic('tap'); view.sec = 'rrs'; renderStudyHub(view); });
+    if (tSs)  tSs.addEventListener('click',  () => { haptic('tap'); view.sec = 'ss';  renderStudyHub(view); });
+
+    screenEl.querySelectorAll('[data-study-sub]').forEach(el => {
+      el.addEventListener('click', () => {
+        haptic('tap');
+        pushView({ type: 'studyDetail', subId: el.dataset.studySub, tab: 'schemes', blockFilter: '' });
+      });
+    });
+  }
+
+  // ==================== VIEW 4: STATION STUDY DETAIL ====================
+  function renderStudyDetail(view) {
+    const sub = META.subsections.find(s => s.id === view.subId);
+    const st = STUDY[view.subId];
+    const tab = view.tab || 'schemes';
+
+    setHeader(sub.title, 'Режим обучения · Конспект', true);
+
+    let html = `
+      <div class="study-tabs">
+        <button type="button" class="study-tab ${tab === 'schemes' ? 'active' : ''}" data-st-tab="schemes">🖼 Схемы</button>
+        <button type="button" class="study-tab ${tab === 'tracts'  ? 'active' : ''}" data-st-tab="tracts">➡️ Тракты</button>
+        <button type="button" class="study-tab ${tab === 'blocks'  ? 'active' : ''}" data-st-tab="blocks">🧩 Блоки</button>
+        <button type="button" class="study-tab ${tab === 'tth'     ? 'active' : ''}" data-st-tab="tth">📊 ТТХ</button>
+      </div>
+    `;
+
+    if (tab === 'schemes') {
+      if (!st.diagKeys.length) {
+        html += `<div class="card" style="color:var(--hint)">Для этого раздела схемы не предусмотрены.</div>`;
+      } else {
+        for (const dk of st.diagKeys) {
+          const d = DIAGRAMS[dk];
+          if (!d) continue;
+          html += `
+            <div class="diagram-card">
+              <div class="diagram-toolbar">
+                <span>${escHtml(d.name)}</span>
+                <button type="button" class="diagram-zoom-btn" data-st-zoom="${dk}">🔍 Зум</button>
+              </div>
+              <div class="diagram-viewport" data-st-zoom="${dk}">
+                <img class="diagram-img" src="${d.src}" alt="${escHtml(d.name)}" />
+              </div>
+            </div>
+          `;
+        }
+      }
+    } else if (tab === 'tracts') {
+      if (!st.tracts.length) {
+        html += `<div class="card" style="color:var(--hint)">В этом разделе нет вопросов по трактам (см. вкладку ТТХ и схемы).</div>`;
+      } else {
+        for (const tr of st.tracts) {
+          html += `
+            <div class="card" style="padding:12px 13px;display:flex;flex-direction:column;gap:8px">
+              <div class="tract-card">
+                <div class="tract-card-title">${escHtml(tr.title)}</div>
+                <div class="tract-card-text">${escHtml(tr.text)}</div>
+              </div>
+              ${tr.diagKey && DIAGRAMS[tr.diagKey] ? `
+                <button type="button" class="chip-btn" data-st-zoom="${tr.diagKey}" style="align-self:flex-start">🔍 Открыть схему тракта</button>
+              ` : ''}
+            </div>
+          `;
+        }
+      }
+    } else if (tab === 'blocks') {
+      const bf = (view.blockFilter || '').trim().toLowerCase();
+      html += `<input type="search" id="blockSearch" class="search-input" placeholder="🔍 Найти блок (например: ФЧР, МШУ, УМ, модем)..." value="${escHtml(view.blockFilter || '')}" />`;
+      if (!st.blockGroups.length) {
+        html += `<div class="card" style="color:var(--hint)">Для этой темы список структурных блоков отсутствует — изучите вкладку «ТТХ».</div>`;
+      } else {
+        for (const grp of st.blockGroups) {
+          const els = grp.elements.filter(e => !bf || e.title.toLowerCase().includes(bf) || e.desc.toLowerCase().includes(bf));
+          if (!els.length) continue;
+          html += `<div class="sec-heading">${escHtml(grp.label)} (${els.length})</div>`;
+          html += `<div class="card" style="display:flex;flex-direction:column;gap:8px">`;
+          for (const el of els) {
+            const pb = PATH_BADGE[el.path] || PATH_BADGE.both;
+            html += `
+              <div class="block-item">
+                <div class="block-item-head">
+                  <div class="block-item-title">${escHtml(el.title)}</div>
+                  <span class="path-pill ${pb.cls}">${pb.label}</span>
+                </div>
+                <div style="font-size:12.5px;color:var(--hint);line-height:1.4">${escHtml(el.desc)}</div>
+              </div>
+            `;
+          }
+          html += `</div>`;
+        }
+      }
+    } else if (tab === 'tth') {
+      if (st.purposes && st.purposes.length) {
+        for (const pg of st.purposes) {
+          html += `
+            <div class="card">
+              <div style="font-size:13.5px;font-weight:800;margin-bottom:6px">Назначение — ${escHtml(pg.label)}</div>
+              <ul style="margin:0;padding-left:18px;font-size:13px;color:var(--text);display:flex;flex-direction:column;gap:5px">
+                ${pg.items.map(it => `<li>${escHtml(it)}</li>`).join('')}
+              </ul>
+            </div>
+          `;
+        }
+      }
+      for (const tgGroup of st.tthGroups) {
+        html += `
+          <div class="card">
+            <div style="font-size:13.5px;font-weight:800;margin-bottom:6px">Основные ТТХ — ${escHtml(tgGroup.label)}</div>
+            <table class="tth-table">
+              <tbody>
+                ${tgGroup.rows.map(([k, v]) => `<tr><td>${escHtml(k)}</td><td>${escHtml(v)}</td></tr>`).join('')}
+              </tbody>
+            </table>
+          </div>
+        `;
+      }
+    }
+
+    html += `
+      <button type="button" class="btn-primary" id="btnStudyToTest">⚡ Проверить себя тестом по этой станции →</button>
+    `;
+
+    screenEl.innerHTML = html;
+
+    screenEl.querySelectorAll('[data-st-tab]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        haptic('tap');
+        view.tab = btn.dataset.stTab;
+        renderStudyDetail(view);
+      });
+    });
+
+    screenEl.querySelectorAll('[data-st-zoom]').forEach(el => {
+      el.addEventListener('click', () => {
+        haptic('tap');
+        const dk = el.dataset.stZoom;
+        openZoomModal(dk, DIAGRAMS[dk] ? DIAGRAMS[dk].name : 'Схема', false);
+      });
+    });
+
+    const bs = document.getElementById('blockSearch');
+    if (bs) {
+      bs.addEventListener('input', (e) => {
+        view.blockFilter = e.target.value;
+        renderStudyDetail(view);
+        const inp = document.getElementById('blockSearch');
+        if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+      });
+    }
+
+    document.getElementById('btnStudyToTest').addEventListener('click', () => {
+      haptic('tap');
+      pushView({ type: 'subsection', subId: sub.id, limit: 15, onlyUnlearned: false });
+    });
+  }
+
+  // ==================== VIEW 5: STATISTICS SCREEN (СТАТИСТИКА) ====================
+  function renderStats(view) {
+    setHeader('Статистика подготовки', 'Готовность к экзамену СКРРСС 2026', false);
+
+    const overall = getMastery(() => true);
+    const rrsM = getMastery(q => q.section === 'rrs');
+    const ssM  = getMastery(q => q.section === 'ss');
+    const mCount = Object.keys(progress.mistakes).length;
+    const acc = progress.stats.totalAnswered
+      ? Math.round((progress.stats.totalCorrect / progress.stats.totalAnswered) * 100)
+      : 0;
+
+    let forecast = '2';
+    let forecastText = 'Нужно начать тренировку';
+    let fCls = 'grade-2';
+    if (overall.pct >= 80 && acc >= 85) { forecast = '5'; forecastText = 'Отличная готовность!'; fCls = 'grade-5'; }
+    else if (overall.pct >= 50 && acc >= 70) { forecast = '4'; forecastText = 'Хороший уровень, добей слабые темы'; fCls = 'grade-4'; }
+    else if (overall.pct >= 20 || progress.stats.totalAnswered >= 20) { forecast = '3'; forecastText = 'База есть, тренируй тракты и схемы'; fCls = 'grade-3'; }
+
+    const subStats = META.subsections.map(sub => {
+      const m = getMastery(q => q.subId === sub.id);
+      const miss = QUESTIONS.filter(q => q.subId === sub.id && progress.mistakes[q.id]).length;
+      return { sub, m, miss };
+    }).sort((a, b) => a.m.pct - b.m.pct || b.miss - a.miss);
+
+    let html = `
+      <div class="card stats-card">
+        <div class="stats-top">
+          <div>
+            <div class="stats-label">Общий прогресс</div>
+            <div class="stats-big">${overall.pct}%</div>
+            <div style="font-size:12px;color:#cbd5e1;margin-top:3px">Прогноз оценки: <b class="${fCls}" style="font-size:15px">${forecast}</b> · ${forecastText}</div>
+          </div>
+          <div class="stats-meta">
+            Выучено<br/><b>${overall.solved} / ${overall.total}</b>
+          </div>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" style="width:${overall.pct}%"></div>
+        </div>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-lbl">Отвечено всего</div>
+          <div class="kpi-val">${progress.stats.totalAnswered || 0}</div>
+          <div class="kpi-sub">Верно: ${progress.stats.totalCorrect || 0}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-lbl">Точность ответов</div>
+          <div class="kpi-val" style="color:${acc >= 75 ? 'var(--green)' : 'var(--amber)'}">${acc}%</div>
+          <div class="kpi-sub">Ошибок в банке: ${mCount}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-lbl">Текущая / лучшая серия</div>
+          <div class="kpi-val">🔥 ${progress.stats.streak || 0} <span style="font-size:14px;color:var(--hint)">/ ${progress.stats.bestStreak || 0}</span></div>
+          <div class="kpi-sub">подряд без ошибок</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-lbl">Сдано билетов</div>
+          <div class="kpi-val">🎯 ${progress.stats.ticketsDone || 0}</div>
+          <div class="kpi-sub">из 55 билетов экзамена</div>
+        </div>
+      </div>
+
+      ${mCount > 0 ? `
+        <button type="button" class="btn-primary" id="btnStatsMistakes" style="background:#dc2626">🔥 Разобрать все ошибки (${mCount})</button>
+      ` : ''}
+
+      <div class="sec-heading">Прогресс по 4 навыкам (нажмите для тренировки)</div>
+      <div class="card" style="display:flex;flex-direction:column;gap:12px">
+        ${['scheme', 'tract', 'block', 'tth'].map(catKey => {
+          const info = CAT_INFO[catKey];
+          const m = getMastery(q => q.cat === catKey);
+          return `
+            <div style="cursor:pointer" data-stat-cat="${catKey}">
+              <div style="display:flex;justify-content:space-between;font-size:13.5px;font-weight:700;margin-bottom:5px">
+                <span>${info.ico} ${info.short}</span>
+                <span>${m.solved} / ${m.total} (${m.pct}%) ›</span>
+              </div>
+              <div class="progress-track">
+                <div class="progress-fill" style="width:${m.pct}%"></div>
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+
+      <div class="sec-heading">Прогресс по двум блокам</div>
+      <div class="card" style="display:flex;flex-direction:column;gap:12px">
+        <div>
+          <div style="display:flex;justify-content:space-between;font-size:13.5px;font-weight:700;margin-bottom:5px">
+            <span>📡 Блок 1: Радиорелейная связь</span>
+            <span>${rrsM.solved} / ${rrsM.total} (${rrsM.pct}%)</span>
+          </div>
+          <div class="progress-track"><div class="progress-fill" style="width:${rrsM.pct}%"></div></div>
+        </div>
+        <div>
+          <div style="display:flex;justify-content:space-between;font-size:13.5px;font-weight:700;margin-bottom:5px">
+            <span>🛰 Блок 2: Спутниковая связь</span>
+            <span>${ssM.solved} / ${ssM.total} (${ssM.pct}%)</span>
+          </div>
+          <div class="progress-track"><div class="progress-fill" style="width:${ssM.pct}%"></div></div>
+        </div>
+      </div>
+
+      <div class="sec-heading">Станции (от слабых к изученным)</div>
+      <div class="card">
+        ${subStats.map(({ sub, m, miss }) => `
+          <div class="weak-row" data-stat-sub="${sub.id}">
+            <div style="flex:1;min-width:0">
+              <div style="font-size:13.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escHtml(sub.title)}</div>
+              <div class="progress-track" style="height:5px;margin-top:5px">
+                <div class="progress-fill" style="width:${m.pct}%"></div>
+              </div>
+            </div>
+            <div style="text-align:right;flex-shrink:0">
+              <div style="font-size:13px;font-weight:800">${m.pct}%</div>
+              <div style="font-size:11px;color:${miss > 0 ? '#f87171' : 'var(--hint)'}">${miss > 0 ? 'ошибок: ' + miss : m.solved + '/' + m.total}</div>
+            </div>
+          </div>
+        `).join('')}
+      </div>
+
+      ${!view.confirmReset ? `
+        <button type="button" class="btn-secondary" id="btnAskReset" style="color:#f87171;border-color:rgba(239,68,68,0.35)">🗑 Сбросить всю статистику</button>
+      ` : `
+        <div class="card" style="border-color:rgba(239,68,68,0.5);background:var(--red-bg)">
+          <div style="font-size:13.5px;font-weight:700;margin-bottom:8px">Точно сбросить весь прогресс и статистику?</div>
+          <div class="chip-row">
+            <button type="button" class="btn-primary" id="btnDoReset" style="flex:1;background:#dc2626">Да, сбросить</button>
+            <button type="button" class="btn-secondary" id="btnCancelReset" style="flex:1">Отмена</button>
+          </div>
+        </div>
+      `}
+    `;
+
+    screenEl.innerHTML = html;
+
+    const bErr = document.getElementById('btnStatsMistakes');
+    if (bErr) bErr.addEventListener('click', () => { haptic('tap'); startMistakesQuiz(); });
+
+    screenEl.querySelectorAll('[data-stat-cat]').forEach(el => {
+      el.addEventListener('click', () => {
+        haptic('tap');
+        const c = el.dataset.statCat;
+        pushView({ type: 'catTrainer', cat: c, limit: c === 'scheme' ? 0 : 20, onlyUnlearned: false });
+      });
+    });
+
+    screenEl.querySelectorAll('[data-stat-sub]').forEach(el => {
+      el.addEventListener('click', () => {
+        haptic('tap');
+        pushView({ type: 'subsection', subId: el.dataset.statSub, limit: 15, onlyUnlearned: false });
+      });
+    });
+
+    const bAsk = document.getElementById('btnAskReset');
+    if (bAsk) bAsk.addEventListener('click', () => { haptic('warning'); view.confirmReset = true; renderStats(view); });
+    const bCancel = document.getElementById('btnCancelReset');
+    if (bCancel) bCancel.addEventListener('click', () => { haptic('tap'); view.confirmReset = false; renderStats(view); });
+    const bDo = document.getElementById('btnDoReset');
+    if (bDo) bDo.addEventListener('click', () => {
+      haptic('warning');
+      progress = emptyProgress();
+      saveProgress();
+      updateTopMistakesBadge();
+      view.confirmReset = false;
+      renderStats(view);
+    });
+  }
+
+  // ==================== VIEW 6: SECTION (RRS or SS) ====================
   function renderSection(sectionId) {
     const sec = META.sections.find(s => s.id === sectionId);
     const subs = META.subsections.filter(s => s.section === sectionId);
@@ -489,11 +995,11 @@
       <div class="card">
         <div style="font-size:13px;font-weight:700;margin-bottom:9px">Быстрый тест по всему разделу</div>
         <div class="chip-row">
-          <button class="chip-btn active" id="secMix20">🎲 Микс (20 вопр.)</button>
-          <button class="chip-btn" id="secSchemes">🖼 Все схемы</button>
-          <button class="chip-btn" id="secTracts">➡️ Все тракты</button>
-          <button class="chip-btn" id="secTth">📊 ТТХ (20 вопр.)</button>
-          <button class="chip-btn" id="secBlocks">🧩 Блоки (20 вопр.)</button>
+          <button type="button" class="chip-btn active" id="secMix20">🎲 Микс (20 вопр.)</button>
+          <button type="button" class="chip-btn" id="secSchemes">🖼 Все схемы</button>
+          <button type="button" class="chip-btn" id="secTracts">➡️ Все тракты</button>
+          <button type="button" class="chip-btn" id="secTth">📊 ТТХ (20 вопр.)</button>
+          <button type="button" class="chip-btn" id="secBlocks">🧩 Блоки (20 вопр.)</button>
         </div>
       </div>
 
@@ -526,26 +1032,11 @@
     screenEl.innerHTML = html;
 
     const secPool = QUESTIONS.filter(q => q.section === sectionId);
-    document.getElementById('secMix20').addEventListener('click', () => {
-      haptic('tap');
-      startQuiz({ title: `${sec.shortTitle}: Микс`, pool: secPool, limit: 20 });
-    });
-    document.getElementById('secSchemes').addEventListener('click', () => {
-      haptic('tap');
-      startQuiz({ title: `${sec.shortTitle}: Схемы`, pool: secPool.filter(q => q.cat === 'scheme') });
-    });
-    document.getElementById('secTracts').addEventListener('click', () => {
-      haptic('tap');
-      startQuiz({ title: `${sec.shortTitle}: Тракты`, pool: secPool.filter(q => q.cat === 'tract'), limit: 25 });
-    });
-    document.getElementById('secTth').addEventListener('click', () => {
-      haptic('tap');
-      startQuiz({ title: `${sec.shortTitle}: ТТХ`, pool: secPool.filter(q => q.cat === 'tth'), limit: 20 });
-    });
-    document.getElementById('secBlocks').addEventListener('click', () => {
-      haptic('tap');
-      startQuiz({ title: `${sec.shortTitle}: Блоки схем`, pool: secPool.filter(q => q.cat === 'block'), limit: 20 });
-    });
+    document.getElementById('secMix20').addEventListener('click', () => { haptic('tap'); startQuiz({ title: `${sec.shortTitle}: Микс`, pool: secPool, limit: 20 }); });
+    document.getElementById('secSchemes').addEventListener('click', () => { haptic('tap'); startQuiz({ title: `${sec.shortTitle}: Схемы`, pool: secPool.filter(q => q.cat === 'scheme') }); });
+    document.getElementById('secTracts').addEventListener('click', () => { haptic('tap'); startQuiz({ title: `${sec.shortTitle}: Тракты`, pool: secPool.filter(q => q.cat === 'tract'), limit: 25 }); });
+    document.getElementById('secTth').addEventListener('click', () => { haptic('tap'); startQuiz({ title: `${sec.shortTitle}: ТТХ`, pool: secPool.filter(q => q.cat === 'tth'), limit: 20 }); });
+    document.getElementById('secBlocks').addEventListener('click', () => { haptic('tap'); startQuiz({ title: `${sec.shortTitle}: Блоки схем`, pool: secPool.filter(q => q.cat === 'block'), limit: 20 }); });
 
     screenEl.querySelectorAll('[data-open-sub]').forEach(el => {
       el.addEventListener('click', () => {
@@ -555,7 +1046,7 @@
     });
   }
 
-  // ==================== VIEW 4: STATION SUBSECTION ====================
+  // ==================== VIEW 7: STATION SUBSECTION ====================
   function renderSubsection(view) {
     const sub = META.subsections.find(s => s.id === view.subId);
     const pool = QUESTIONS.filter(q => q.subId === sub.id);
@@ -578,7 +1069,10 @@
             <div style="font-size:12px;color:var(--hint);font-weight:700">ПРОГРЕСС ПО СТАНЦИИ</div>
             <div style="font-size:22px;font-weight:800">${m.pct}% <span style="font-size:13px;font-weight:500;color:var(--hint)">(${m.solved} / ${m.total})</span></div>
           </div>
-          ${diagKeys.length ? `<button class="chip-btn" id="btnPreviewScheme">🔍 Схема</button>` : ''}
+          <div style="display:flex;gap:6px">
+            <button type="button" class="chip-btn" id="btnOpenStudySub">📖 Учить</button>
+            ${diagKeys.length ? `<button type="button" class="chip-btn" id="btnPreviewScheme">🔍</button>` : ''}
+          </div>
         </div>
         <div class="progress-track">
           <div class="progress-fill" style="width:${m.pct}%"></div>
@@ -589,11 +1083,11 @@
         <div style="font-size:12px;color:var(--hint);font-weight:700;margin-bottom:8px">НАСТРОЙКИ ТЕСТА (ВАРИАНТЫ ВСЕГДА ПЕРЕМЕШИВАЮТСЯ)</div>
         <div class="chip-row" style="margin-bottom:8px">
           ${[10, 15, 25, 0].map(lim => `
-            <button class="chip-btn ${view.limit === lim ? 'active' : ''}" data-set-lim="${lim}">${lim === 0 ? 'Все вопросы' : lim + ' вопр.'}</button>
+            <button type="button" class="chip-btn ${view.limit === lim ? 'active' : ''}" data-set-lim="${lim}">${lim === 0 ? 'Все вопросы' : lim + ' вопр.'}</button>
           `).join('')}
         </div>
         <div class="chip-row">
-          <button class="chip-btn ${view.onlyUnlearned ? 'active' : ''}" id="btnOnlyUnlearned">
+          <button type="button" class="chip-btn ${view.onlyUnlearned ? 'active' : ''}" id="btnOnlyUnlearned">
             ${view.onlyUnlearned ? '✓ Только невыученные' : '○ Только невыученные'}
           </button>
         </div>
@@ -601,7 +1095,7 @@
 
       <div class="sec-heading">Выберите категорию теста</div>
       <div class="mode-list">
-        <button class="mode-btn" data-run-cat="all">
+        <button type="button" class="mode-btn" data-run-cat="all">
           <div class="mode-ico">🎲</div>
           <div class="mode-info">
             <div class="mode-name">Все вопросы станции (микс)</div>
@@ -611,7 +1105,7 @@
         </button>
 
         ${cntTract ? `
-        <button class="mode-btn" data-run-cat="tract">
+        <button type="button" class="mode-btn" data-run-cat="tract">
           <div class="mode-ico">➡️</div>
           <div class="mode-info">
             <div class="mode-name">Тракт передачи и приёма</div>
@@ -621,7 +1115,7 @@
         </button>` : ''}
 
         ${cntBlock ? `
-        <button class="mode-btn" data-run-cat="block">
+        <button type="button" class="mode-btn" data-run-cat="block">
           <div class="mode-ico">🧩</div>
           <div class="mode-info">
             <div class="mode-name">Структурные элементы схемы</div>
@@ -631,7 +1125,7 @@
         </button>` : ''}
 
         ${cntTth ? `
-        <button class="mode-btn" data-run-cat="tth">
+        <button type="button" class="mode-btn" data-run-cat="tth">
           <div class="mode-ico">📊</div>
           <div class="mode-info">
             <div class="mode-name">Характеристики (ТТХ), состав и назначение</div>
@@ -641,7 +1135,7 @@
         </button>` : ''}
 
         ${cntScheme ? `
-        <button class="mode-btn" data-run-cat="scheme">
+        <button type="button" class="mode-btn" data-run-cat="scheme">
           <div class="mode-ico">🖼</div>
           <div class="mode-info">
             <div class="mode-name">Узнай схему без названия</div>
@@ -665,6 +1159,11 @@
     }
 
     screenEl.innerHTML = html;
+
+    document.getElementById('btnOpenStudySub').addEventListener('click', () => {
+      haptic('tap');
+      pushView({ type: 'studyDetail', subId: sub.id, tab: 'schemes', blockFilter: '' });
+    });
 
     const btnPrev = document.getElementById('btnPreviewScheme');
     if (btnPrev) {
@@ -712,10 +1211,11 @@
     });
   }
 
-  // ==================== VIEW 5: EXAM TICKET MENU ====================
+  // ==================== VIEW 8: EXAM TICKET MENU ====================
   function renderExamMenu(view) {
     const tab = view.tab || 'rrs';
-    setHeader('Симулятор билета экзамена', 'Как на экзамене · схемы из «экз гот»', true);
+    const isRoot = navStack.length <= 1;
+    setHeader('Симулятор билета экзамена', 'Как на экзамене · схемы из «экз гот»', !isRoot);
 
     const tickets = META.examTickets[tab] || [];
 
@@ -726,14 +1226,14 @@
           1. Найди нужную схему без названия среди 4 реальных схем из «экз гот» → 2. Расскажи тракт → 3. Назначение блоков → 4. ТТХ!
         </div>
         <div class="chip-row">
-          <button class="btn-primary" id="btnRandRrs" style="flex:1;min-width:130px;background:#3b82f6">📡 Случайный РРС</button>
-          <button class="btn-primary" id="btnRandSs"  style="flex:1;min-width:130px;background:#9333ea">🛰 Случайный СС</button>
+          <button type="button" class="btn-primary" id="btnRandRrs" style="flex:1;min-width:130px;background:#3b82f6">📡 Случайный РРС</button>
+          <button type="button" class="btn-primary" id="btnRandSs"  style="flex:1;min-width:130px;background:#9333ea">🛰 Случайный СС</button>
         </div>
       </div>
 
       <div class="chip-row">
-        <button class="chip-btn ${tab === 'rrs' ? 'active' : ''}" id="tabRrs" style="flex:1;justify-content:center">📡 Блок 1: РРС (${META.examTickets.rrs.length})</button>
-        <button class="chip-btn ${tab === 'ss' ? 'active' : ''}"  id="tabSs"  style="flex:1;justify-content:center">🛰 Блок 2: Спутник (${META.examTickets.ss.length})</button>
+        <button type="button" class="chip-btn ${tab === 'rrs' ? 'active' : ''}" id="tabRrs" style="flex:1;justify-content:center">📡 Блок 1: РРС (${META.examTickets.rrs.length})</button>
+        <button type="button" class="chip-btn ${tab === 'ss' ? 'active' : ''}"  id="tabSs"  style="flex:1;justify-content:center">🛰 Блок 2: Спутник (${META.examTickets.ss.length})</button>
       </div>
     `;
 
@@ -819,6 +1319,7 @@
       correctCount: 0,
       missed: [],
       answered: false,
+      ticketCounted: false,
       currentShuffledOpts: null,
       currentShuffledOptsFor: -1
     });
@@ -850,9 +1351,14 @@
     startQuiz({ title: 'Работа над ошибками', pool });
   }
 
-  // ==================== VIEW 6: QUIZ & EXAM TICKET SCREEN ====================
+  // ==================== VIEW 9: QUIZ & EXAM TICKET SCREEN ====================
   function renderQuiz(state) {
     if (state.index >= state.items.length) {
+      if (state.isTicket && !state.ticketCounted) {
+        state.ticketCounted = true;
+        progress.stats.ticketsDone = (progress.stats.ticketsDone || 0) + 1;
+        saveProgress();
+      }
       renderResults(state);
       return;
     }
@@ -866,7 +1372,6 @@
       return;
     }
 
-    // Fresh Fisher-Yates shuffle of options EVERY time a question renders
     if (!state.currentShuffledOpts || state.currentShuffledOptsFor !== state.index) {
       state.currentShuffledOpts = shuffleArray(item.options);
       state.currentShuffledOptsFor = state.index;
@@ -926,7 +1431,6 @@
 
     screenEl.innerHTML = html;
 
-    // Mount diagram image cleanly
     const vp = document.getElementById('diagramViewport');
     if (vp && item.diagKey) {
       const useBw = item.cat === 'scheme' && progress.bwScheme;
@@ -942,7 +1446,6 @@
       document.getElementById('btnOpenZoom').addEventListener('click', openZoom);
     }
 
-    // Wire answer buttons
     const optBtns = screenEl.querySelectorAll('.opt-btn');
     optBtns.forEach(btn => {
       btn.addEventListener('click', () => {
@@ -959,7 +1462,7 @@
           state.missed.push({ q: item.q, answer: item.answer, exp: item.exp, orig: item });
           haptic('error');
         }
-        if (item.id) recordAnswer(item.id, isCorrect);
+        recordAnswer(item.id, isCorrect);
 
         optBtns.forEach(b => {
           b.disabled = true;
@@ -1042,14 +1545,12 @@
 
     screenEl.innerHTML = html;
 
-    // Mount all 4 unlabeled PNG diagrams safely inside clipped preview containers
     item.candidateKeys.forEach(k => {
       const box = screenEl.querySelector(`.scheme-pick-preview[data-zoom-key="${k}"]`);
       const img = createDiagramImg(k, progress.bwScheme);
       if (box && img) box.appendChild(img);
     });
 
-    // Zoom handlers (stopPropagation so preview/zoom clicks never bleed)
     screenEl.querySelectorAll('[data-zoom-key]').forEach(el => {
       el.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -1060,7 +1561,6 @@
       });
     });
 
-    // Choose handlers
     const chooseBtns = screenEl.querySelectorAll('[data-choose-key]');
     chooseBtns.forEach(btn => {
       btn.addEventListener('click', (e) => {
@@ -1080,6 +1580,7 @@
           });
           haptic('error');
         }
+        recordAnswer(null, isCorrect);
 
         chooseBtns.forEach(b => { b.disabled = true; });
         item.candidateKeys.forEach(k => {
@@ -1112,7 +1613,7 @@
     });
   }
 
-  // ==================== VIEW 7: RESULTS ====================
+  // ==================== VIEW 10: RESULTS ====================
   function renderResults(state) {
     const total = state.items.length;
     const correct = state.correctCount;
@@ -1209,9 +1710,13 @@
 
   // ==================== ROUTER ====================
   function renderCurrentView() {
-    const top = navStack[navStack.length - 1];
-    if (!top || top.type === 'home') return renderHome();
-    if (top.type === 'schemeMenu') return renderSchemeMenu();
+    const top = navStack[navStack.length - 1] || { type: 'home' };
+    syncBottomNav(top.type);
+    if (top.type === 'home') return renderHome();
+    if (top.type === 'catTrainer') return renderCatTrainer(top);
+    if (top.type === 'study') return renderStudyHub(top);
+    if (top.type === 'studyDetail') return renderStudyDetail(top);
+    if (top.type === 'stats') return renderStats(top);
     if (top.type === 'section') return renderSection(top.sectionId);
     if (top.type === 'subsection') return renderSubsection(top);
     if (top.type === 'examMenu') return renderExamMenu(top);

@@ -26,6 +26,26 @@
 
     <!-- Main dynamic screen container -->
     <main id="screen" class="screen"></main>
+
+    <!-- Bottom Tab Navigation -->
+    <nav id="bottomNav" class="bottom-nav" aria-label="Навигация">
+      <button type="button" class="bnav-btn active" data-tab="home">
+        <span class="bnav-ico">🏠</span>
+        <span class="bnav-lbl">Главная</span>
+      </button>
+      <button type="button" class="bnav-btn" data-tab="study">
+        <span class="bnav-ico">📖</span>
+        <span class="bnav-lbl">Обучение</span>
+      </button>
+      <button type="button" class="bnav-btn" data-tab="examMenu">
+        <span class="bnav-ico">🎯</span>
+        <span class="bnav-lbl">Билеты</span>
+      </button>
+      <button type="button" class="bnav-btn" data-tab="stats">
+        <span class="bnav-ico">📈</span>
+        <span class="bnav-lbl">Статистика</span>
+      </button>
+    </nav>
   </div>
 
   <!-- Fullscreen Zoomable Diagram Modal -->
@@ -50,6 +70,7 @@
   <script src="data/diagrams.js"></script>
   <script src="data/stations.js"></script>
   <script src="data/questions.js"></script>
+  <script src="data/study.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
